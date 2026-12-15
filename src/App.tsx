@@ -7,20 +7,26 @@ import {
   AlignLeft,
   AlignRight,
   Circle as CircleIcon,
+  Eye,
+  EyeOff,
   Download,
   Grid3X3,
   ImagePlus,
   Layers3,
+  Lock,
   Menu,
   Minus,
   MousePointer2,
+  Plus,
   Redo2,
   Save,
   Settings,
   Shapes,
   Square,
+  Trash2,
   TextCursorInput,
   Undo2,
+  Unlock,
   Upload,
   ZoomIn,
   ZoomOut,
@@ -84,11 +90,16 @@ type ProjectState = {
   name: string
   width: number
   height: number
-  backgroundColor?: string
+  backgroundColor?: string | null
   layers: EditorLayer[]
 }
 
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+const aspectRatio = (width: number, height: number) => {
+  const gcd = (a: number, b: number): number => b ? gcd(b, a % b) : a
+  const divisor = gcd(width, height)
+  return `${width / divisor}:${height / divisor}`
+}
 
 function App() {
   const { t, i18n } = useTranslation()
@@ -100,7 +111,7 @@ function App() {
   const [projectName, setProjectName] = useState(t('untitledProject'))
   const [canvasWidth, setCanvasWidth] = useState(760)
   const [canvasHeight, setCanvasHeight] = useState(560)
-  const [backgroundColor, setBackgroundColor] = useState('#f7f7fb')
+  const [backgroundColor, setBackgroundColor] = useState<string | null>('#ffffff')
   const [layers, setLayers] = useState<EditorLayer[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [zoom, setZoom] = useState(82)
@@ -109,11 +120,19 @@ function App() {
   const [saved, setSaved] = useState(true)
   const [ready, setReady] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [exportFormat, setExportFormat] = useState<'png' | 'jpeg' | 'webp'>('png')
+  const [exportFormat, setExportFormat] = useState<'png' | 'jpeg' | 'webp' | 'svg'>('png')
+  const [exportResolution, setExportResolution] = useState<'original' | '1080p' | '2k' | '4k' | 'custom'>('original')
+  const [exportWidth, setExportWidth] = useState(760)
+  const [exportHeight, setExportHeight] = useState(560)
+  const [exportQuality, setExportQuality] = useState(80)
+  const [downloadOpen, setDownloadOpen] = useState(false)
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false)
   const [localFonts, setLocalFonts] = useState<string[]>([])
   const [fontError, setFontError] = useState('')
   const [fileError, setFileError] = useState('')
   const [exportError, setExportError] = useState('')
+  const [copySuccess, setCopySuccess] = useState(false)
   const [replaceImageId, setReplaceImageId] = useState<string | null>(null)
   const shortcutActionsRef = useRef({
     undo: () => {},
@@ -133,7 +152,9 @@ function App() {
         setProjectName(project.name)
         setCanvasWidth(project.width || 760)
         setCanvasHeight(project.height || 560)
-        setBackgroundColor(project.backgroundColor || '#f7f7fb')
+        setExportWidth(project.width || 760)
+        setExportHeight(project.height || 560)
+        setBackgroundColor(project.backgroundColor === undefined ? '#ffffff' : project.backgroundColor)
         setLayers(project.layers)
         for (const layer of project.layers) {
           if (layer.fontData && layer.fontFamily) {
@@ -175,7 +196,7 @@ function App() {
       return
     }
     const node = stageRef.current.findOne(`#${selectedId}`)
-    if (node) transformerRef.current?.nodes([node])
+    transformerRef.current?.nodes(node ? [node] : [])
   }, [selectedId, layers])
 
   const commit = (updater: (current: EditorLayer[]) => EditorLayer[]) => {
@@ -235,6 +256,7 @@ function App() {
     }
     commit((current) => [...current, layer])
     setSelectedId(layer.id)
+    setUploadOpen(true)
   }
 
   const addRect = () => {
@@ -254,6 +276,7 @@ function App() {
     }
     commit((current) => [...current, layer])
     setSelectedId(layer.id)
+    setUploadOpen(true)
   }
 
   const addCircle = () => {
@@ -272,6 +295,7 @@ function App() {
     }
     commit((current) => [...current, layer])
     setSelectedId(layer.id)
+    setUploadOpen(true)
   }
 
   const addLine = () => {
@@ -290,16 +314,27 @@ function App() {
     }
     commit((current) => [...current, layer])
     setSelectedId(layer.id)
+    setUploadOpen(true)
   }
 
   const importImage = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
-    if (!file) {
+    if (event.target.files?.length) {
+      loadImageFiles(Array.from(event.target.files), replaceImageId)
+    } else {
       setReplaceImageId(null)
+    }
+    event.target.value = ''
+  }
+
+  const loadImageFiles = (files: File[], targetId: string | null = null) => {
+    const images = files.filter((file) => file.type.startsWith('image/'))
+    if (!images.length) {
+      setFileError(t('imageLoadError'))
       return
     }
-    const targetId = replaceImageId
-    setReplaceImageId(null)
+    setFileError('')
+    const filesToLoad = targetId ? images.slice(0, 1) : images
+    filesToLoad.forEach((file, index) => {
     const reader = new FileReader()
     reader.onload = () => {
       const src = String(reader.result)
@@ -307,7 +342,7 @@ function App() {
       image.onload = () => {
         setFileError('')
         const scale = Math.min(620 / image.width, 420 / image.height, 1)
-        const currentTarget = targetId ? layers.find((layer) => layer.id === targetId) : undefined
+        const currentTarget = targetId && index === 0 ? layers.find((layer) => layer.id === targetId) : undefined
         if (currentTarget) {
           const currentScaleX = currentTarget.scaleX || 1
           const currentScaleY = currentTarget.scaleY || 1
@@ -339,6 +374,7 @@ function App() {
           }
           commit((current) => current.map((layer) => layer.id === targetId ? replacement : layer))
           setSelectedId(targetId)
+          setUploadOpen(true)
           return
         }
         const layer: EditorLayer = {
@@ -359,13 +395,15 @@ function App() {
         }
         commit((current) => [...current, layer])
         setSelectedId(layer.id)
+        setUploadOpen(true)
       }
       image.onerror = () => setFileError(t('imageLoadError'))
       image.src = src
     }
     reader.onerror = () => setFileError(t('imageReadError'))
     reader.readAsDataURL(file)
-    event.target.value = ''
+    })
+    if (targetId) setReplaceImageId(null)
   }
 
   const importFont = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -416,6 +454,28 @@ function App() {
   const setCanvasPreset = (width: number, height: number) => {
     setCanvasWidth(width)
     setCanvasHeight(height)
+    if (exportResolution === 'original') {
+      setExportWidth(width)
+      setExportHeight(height)
+    } else if (exportResolution !== 'custom') {
+      const longestEdge = exportResolution === '1080p' ? 1920 : exportResolution === '2k' ? 2560 : 3840
+      const ratio = longestEdge / Math.max(width, height)
+      setExportWidth(Math.round(width * ratio))
+      setExportHeight(Math.round(height * ratio))
+    }
+  }
+
+  const setResolution = (resolution: typeof exportResolution) => {
+    setExportResolution(resolution)
+    if (resolution === 'original') {
+      setExportWidth(canvasWidth)
+      setExportHeight(canvasHeight)
+    } else if (resolution !== 'custom') {
+      const longestEdge = resolution === '1080p' ? 1920 : resolution === '2k' ? 2560 : 3840
+      const ratio = longestEdge / Math.max(canvasWidth, canvasHeight)
+      setExportWidth(Math.round(canvasWidth * ratio))
+      setExportHeight(Math.round(canvasHeight * ratio))
+    }
   }
 
   const cropImageToSquare = () => {
@@ -498,32 +558,75 @@ function App() {
     )
   }
 
-  const exportImage = () => {
+  const getExportCanvas = async () => {
     if (!stageRef.current) return
-    const mime = exportFormat === 'png' ? 'image/png' : exportFormat === 'jpeg' ? 'image/jpeg' : 'image/webp'
-    setExportError('')
+    if (exportWidth * exportHeight > 40_000_000) throw new Error(t('maxExportResolution'))
     const transformer = transformerRef.current
     transformer?.visible(false)
     stageRef.current.draw()
-    stageRef.current.toBlob({
-      mimeType: mime,
-      quality: exportFormat === 'png' ? 1 : 0.92,
-      pixelRatio: 2,
-      callback: (blob) => {
-        transformer?.visible(true)
-        stageRef.current?.draw()
-        if (!blob) {
-          setExportError(t('exportError'))
-          return
-        }
+    try {
+      const source = stageRef.current.toCanvas({ pixelRatio: 1 })
+      const canvas = document.createElement('canvas')
+      canvas.width = exportWidth
+      canvas.height = exportHeight
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error(t('exportError'))
+      if (exportFormat === 'jpeg') {
+        context.fillStyle = '#ffffff'
+        context.fillRect(0, 0, canvas.width, canvas.height)
+      }
+      context.drawImage(source, 0, 0, canvas.width, canvas.height)
+      return canvas
+    } finally {
+      transformer?.visible(true)
+      stageRef.current?.draw()
+    }
+  }
+
+  const exportImage = async (copy = false) => {
+    setExportError('')
+    setCopySuccess(false)
+    try {
+      if (exportFormat === 'svg' && !copy) {
+        const canvas = await getExportCanvas()
+        if (!canvas) return
+        const png = canvas.toDataURL('image/png')
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${exportWidth}" height="${exportHeight}" viewBox="0 0 ${exportWidth} ${exportHeight}"><image width="${exportWidth}" height="${exportHeight}" href="${png}"/></svg>`
+        const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
         const url = URL.createObjectURL(blob)
         const link = document.createElement('a')
-        link.download = `${projectName || 'design'}.${exportFormat === 'jpeg' ? 'jpg' : exportFormat}`
+        link.download = `${projectName || 'design'}.svg`
         link.href = url
         link.click()
         window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-      },
-    })
+        return
+      }
+      const canvas = await getExportCanvas()
+      if (!canvas) return
+      if (copy) {
+        if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+          throw new Error(t('clipboardUnsupported'))
+        }
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob((result) => result ? resolve(result) : reject(new Error(t('exportError'))), 'image/png')
+        })
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+        setCopySuccess(true)
+        return
+      }
+      const mime = exportFormat === 'jpeg' ? 'image/jpeg' : exportFormat === 'webp' ? 'image/webp' : 'image/png'
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((result) => result ? resolve(result) : reject(new Error(t('exportError'))), mime, exportQuality / 100)
+      })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.download = `${projectName || 'design'}.${exportFormat === 'jpeg' ? 'jpg' : exportFormat}`
+      link.href = url
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : t('exportError'))
+    }
   }
 
   const deleteSelected = () => {
@@ -599,29 +702,9 @@ function App() {
           <button className="icon-button" onClick={() => setSettingsOpen(true)} title={t('settings')}>
             <Settings size={18} />
           </button>
-          <button className="icon-button" onClick={undo} disabled={!history.length} title={t('undo')}>
-            <Undo2 size={18} />
-          </button>
-          <button className="icon-button" onClick={redo} disabled={!future.length} title={t('redo')}>
-            <Redo2 size={18} />
-          </button>
           <button className="icon-button" title={t('save')} onClick={() => void saveProject()}>
             <Save size={18} />
           </button>
-          <div className="export-actions">
-            <select
-              aria-label="Export format"
-              value={exportFormat}
-              onChange={(event) => setExportFormat(event.target.value as 'png' | 'jpeg' | 'webp')}
-            >
-              <option value="png">PNG</option>
-              <option value="jpeg">JPG</option>
-              <option value="webp">WEBP</option>
-            </select>
-            <button className="export-button" onClick={exportImage}>
-              <Download size={17} /> {t('export')}
-            </button>
-          </div>
         </div>
       </header>
 
@@ -649,30 +732,102 @@ function App() {
         </div>
       )}
 
+      {downloadOpen && (
+        <div className="download-backdrop" onMouseDown={() => setDownloadOpen(false)}>
+          <section className="download-dialog" role="dialog" aria-modal="true" aria-labelledby="download-title" onMouseDown={(event) => event.stopPropagation()}>
+            <header>
+              <div><h2 id="download-title">{t('download')}</h2><span>{t('downloadDescription')}</span></div>
+              <button className="icon-button" aria-label={t('close')} onClick={() => setDownloadOpen(false)}>×</button>
+            </header>
+            <label className="download-field">
+              <span>{t('resolution')}</span>
+              <select value={exportResolution} onChange={(event) => setResolution(event.target.value as typeof exportResolution)}>
+                <option value="original">{t('original')}</option>
+                <option value="1080p">1080P</option>
+                <option value="2k">2K</option>
+                <option value="4k">4K</option>
+                <option value="custom">{t('custom')}</option>
+              </select>
+            </label>
+            {exportResolution === 'custom' && (
+              <div className="custom-dimensions">
+                <label><span>{t('width')}</span><input type="number" min="1" max="12000" value={exportWidth} onChange={(event) => setExportWidth(Math.max(1, Math.min(12000, Number(event.target.value))))} /></label>
+                <span>×</span>
+                <label><span>{t('height')}</span><input type="number" min="1" max="12000" value={exportHeight} onChange={(event) => setExportHeight(Math.max(1, Math.min(12000, Number(event.target.value))))} /></label>
+              </div>
+            )}
+            <div className="pixel-dimensions">
+              <span>{t('imageSize')}</span>
+              <b>{exportWidth.toLocaleString()} × {exportHeight.toLocaleString()} px</b>
+            </div>
+            <label className="download-field">
+              <span>{t('format')}</span>
+              <select value={exportFormat} onChange={(event) => setExportFormat(event.target.value as typeof exportFormat)}>
+                <option value="png">PNG</option>
+                <option value="jpeg">JPEG</option>
+                <option value="webp">WebP</option>
+                <option value="svg">SVG</option>
+              </select>
+            </label>
+            {exportFormat === 'svg' && <p className="format-hint">{t('svgRasterNote')}</p>}
+            <label className="quality-field">
+              <span>{t('quality')} <b>{exportQuality}%</b></span>
+              <input type="range" min="10" max="100" step="1" value={exportQuality} disabled={exportFormat === 'png' || exportFormat === 'svg'} onChange={(event) => setExportQuality(Number(event.target.value))} />
+              <small>{t('qualityHint')}</small>
+            </label>
+            {exportError && <p className="editor-error">{exportError}</p>}
+            {copySuccess && <p className="copy-success">{t('copiedImage')}</p>}
+            <div className="download-buttons">
+              <button className="export-button" onClick={() => void exportImage()}><Download size={16} /> {t('download')}</button>
+              <button className="copy-image-button" onClick={() => void exportImage(true)}>{t('copyImage')}</button>
+            </div>
+          </section>
+        </div>
+      )}
+
       <nav className="modebar">
-        <button className="active">
-          <Grid3X3 size={16} /> {t('photo')}
-        </button>
+        <button className="mode-photo active"><Grid3X3 size={16} /> {t('photo')}</button>
+        <select
+          className="top-canvas-preset"
+          aria-label={t('canvasSize')}
+          value={`${canvasWidth}x${canvasHeight}`}
+          onChange={(event) => {
+            const [width, height] = event.target.value.split('x').map(Number)
+            setCanvasPreset(width, height)
+          }}
+        >
+          <option value="760x560">{t('canvasOriginal')}</option>
+          <option value="1080x1080">{t('canvasSquare')}</option>
+          <option value="1080x1350">{t('canvasPortrait')}</option>
+          <option value="1080x1920">{t('canvasStory')}</option>
+          <option value="1920x1080">{t('canvasLandscape')}</option>
+        </select>
+        <span className="canvas-dimensions" title={t('aspectRatio')}>
+          {canvasWidth} × {canvasHeight} px <small>{aspectRatio(canvasWidth, canvasHeight)}</small>
+        </span>
+        <div className="toolbar-divider" />
+        <button className="icon-button" onClick={undo} disabled={!history.length} title={t('undo')}><Undo2 size={17} /></button>
+        <button className="icon-button" onClick={redo} disabled={!future.length} title={t('redo')}><Redo2 size={17} /></button>
+        <div className="toolbar-divider" />
+        <button className="toolbar-action" onClick={() => { setUploadOpen(true); setReplaceImageId(null); fileRef.current?.click() }}><Plus size={15} /> {t('addPhoto')}</button>
+        <button className="toolbar-action" onClick={addText}><Plus size={15} /> {t('addText')}</button>
+        <button className="toolbar-download" onClick={() => setDownloadOpen(true)}><Download size={16} /> {t('download')}</button>
         <div className="language-switch">
           <button className={i18n.language === 'si' ? 'active' : ''} onClick={() => changeLanguage('si')}>සිං</button>
           <button className={i18n.language === 'en' ? 'active' : ''} onClick={() => changeLanguage('en')}>EN</button>
         </div>
       </nav>
 
-      <main className="workspace">
+      <main className={`workspace ${uploadOpen ? 'upload-open' : ''}`}>
         <aside className="toolrail">
-          <button className="tool active" title={t('select')}><MousePointer2 size={20} /><span>{t('select')}</span></button>
-          <button className="tool" title={t('upload')} onClick={() => fileRef.current?.click()}>
+          <button className="tool" title={t('select')}><MousePointer2 size={20} /><span>{t('select')}</span></button>
+          <button className={`tool ${uploadOpen ? 'active' : ''}`} title={t('upload')} onClick={() => setUploadOpen((open) => !open)}>
             <Upload size={20} /><span>{t('upload')}</span>
           </button>
-          <button className="tool" title={t('text')} onClick={addText}>
-            <TextCursorInput size={20} /><span>{t('text')}</span>
-          </button>
-          <button className="tool" title={t('shapes')} onClick={addRect}>
-            <Shapes size={20} /><span>{t('shapes')}</span>
-          </button>
-          <button className="tool" title={t('layers')} onClick={() => layerPanelRef.current?.scrollIntoView({ behavior: 'smooth' })}><Layers3 size={20} /><span>{t('layers')}</span></button>
-          <input ref={fileRef} className="hidden" type="file" accept="image/*" onChange={importImage} />
+          <button className="tool" title={t('text')} onClick={addText}><TextCursorInput size={20} /><span>{t('text')}</span></button>
+          <button className="tool" title={t('shapes')} onClick={addRect}><Shapes size={20} /><span>{t('shapes')}</span></button>
+          <button className={`tool ${uploadOpen ? 'active' : ''}`} title={t('layers')} onClick={() => setUploadOpen(true)}><Layers3 size={20} /><span>{t('layers')}</span></button>
+          <input ref={fileRef} className="hidden" type="file" accept="image/*" multiple onChange={importImage} />
         </aside>
 
         <section className="canvas-area">
@@ -680,34 +835,17 @@ function App() {
             <button className="icon-button" title={t('zoomOut')} onClick={() => setZoom((value) => Math.max(25, value - 10))}><ZoomOut size={17} /></button>
             <span>{zoom}%</span>
             <button className="icon-button" title={t('zoomIn')} onClick={() => setZoom((value) => Math.min(150, value + 10))}><ZoomIn size={17} /></button>
-            <select
-              className="canvas-preset"
-              aria-label={t('canvasSize')}
-              value={`${canvasWidth}x${canvasHeight}`}
-              onChange={(event) => {
-                const [width, height] = event.target.value.split('x').map(Number)
-                setCanvasPreset(width, height)
-              }}
-            >
-              <option value="760x560">{t('canvasOriginal')}</option>
-              <option value="1080x1080">{t('canvasSquare')}</option>
-              <option value="1080x1350">{t('canvasPortrait')}</option>
-              <option value="1080x1920">{t('canvasStory')}</option>
-              <option value="1920x1080">{t('canvasLandscape')}</option>
-            </select>
-            <label className="canvas-color-control" title={t('canvasBackground')}>
+            <div className="canvas-color-control" title={t('canvasBackground')}>
               <span>BG</span>
-              <input
-                type="color"
-                aria-label={t('canvasBackground')}
-                value={backgroundColor}
-                onChange={(event) => setBackgroundColor(event.target.value)}
-              />
-            </label>
+              <input type="color" aria-label={t('canvasBackground')} value={backgroundColor || '#ffffff'} onChange={(event) => setBackgroundColor(event.target.value)} />
+              <button type="button" className={`transparent-toggle ${backgroundColor === null ? 'active' : ''}`} title={t('transparentBackground')} onClick={() => setBackgroundColor((color) => color === null ? '#ffffff' : null)}>
+                <EyeOff size={14} />
+              </button>
+            </div>
           </div>
           <div className="canvas-scroll">
             <div
-              className="canvas-frame"
+              className={`canvas-frame ${backgroundColor === null ? 'canvas-transparent' : ''}`}
               style={{
                 width: canvasWidth,
                 height: canvasHeight,
@@ -723,13 +861,15 @@ function App() {
                 }}
               >
                 <Layer>
-                  <Rect
-                    width={canvasWidth}
-                    height={canvasHeight}
-                    fill={backgroundColor}
-                    onClick={() => setSelectedId(null)}
-                    onTap={() => setSelectedId(null)}
-                  />
+                  {backgroundColor && (
+                    <Rect
+                      width={canvasWidth}
+                      height={canvasHeight}
+                      fill={backgroundColor}
+                      onClick={() => setSelectedId(null)}
+                      onTap={() => setSelectedId(null)}
+                    />
+                  )}
                   {layers.map((layer) => {
                     if (!layer.visible) return null
                     if (layer.type === 'text') {
@@ -775,14 +915,8 @@ function App() {
                           name={layer.name}
                           x={layer.x}
                           y={layer.y}
-                          width={layer.cropWidth || layer.width}
-                          height={layer.cropHeight || layer.height}
-                          crop={{
-                            x: layer.cropX || 0,
-                            y: layer.cropY || 0,
-                            width: layer.cropWidth || layer.width || 0,
-                            height: layer.cropHeight || layer.height || 0,
-                          }}
+                          width={layer.width}
+                          height={layer.height}
                           fill={layer.fill}
                           cornerRadius={18}
                           opacity={layer.opacity}
@@ -863,9 +997,66 @@ function App() {
 
         </section>
 
-        <aside className="inspector">
-          <div className="inspector-tabs">
-            <button className="active">{t('designTab')}</button>
+        <aside className={`inspector upload-drawer ${uploadOpen ? 'open' : ''}`}>
+          <div className="upload-drawer-header">
+            <div><b>{t('uploadAndLayers')}</b><span>{t('manageAssets')}</span></div>
+            <button className="icon-button" aria-label={t('close')} onClick={() => setUploadOpen(false)}>×</button>
+          </div>
+          <button
+            className={`upload-dropzone ${isDraggingFiles ? 'dragging' : ''}`}
+            onClick={() => { setReplaceImageId(null); fileRef.current?.click() }}
+            onDragOver={(event) => { event.preventDefault(); setIsDraggingFiles(true) }}
+            onDragLeave={() => setIsDraggingFiles(false)}
+            onDrop={(event) => {
+              event.preventDefault()
+              setIsDraggingFiles(false)
+              loadImageFiles(Array.from(event.dataTransfer.files))
+            }}
+          >
+            <ImagePlus size={24} />
+            <b>{t('uploadPhotos')}</b>
+            <span>{t('dragDropPhotos')}</span>
+          </button>
+          {fileError && <p className="editor-error">{fileError}</p>}
+          <div className="layer-panel" ref={layerPanelRef}>
+            <div className="drawer-section-title"><b>{t('layers')}</b><span>{layers.length}</span></div>
+            {[...layers].reverse().map((layer) => (
+              <div key={layer.id} className={`layer-row ${selectedId === layer.id ? 'active' : ''}`}>
+                <button className="layer-select" title={layer.name} onClick={() => setSelectedId(layer.id)}>
+                  <span className="layer-thumbnail">
+                    {layer.type === 'image' && layer.src
+                      ? <img src={layer.src} alt="" />
+                      : layer.type === 'text'
+                        ? <span className="text-thumbnail">{layer.text?.slice(0, 2) || 'T'}</span>
+                        : <span className="shape-thumbnail" style={{ backgroundColor: layer.fill || '#aaa' }}>{layer.type === 'line' ? '━' : ''}</span>}
+                  </span>
+                  <span className="layer-name">{layer.name}<small>{layer.type === 'rect' ? t('rectangle') : t(layer.type)}</small></span>
+                </button>
+                <div className="layer-row-actions">
+                  <button type="button" aria-label={layer.visible ? t('hide') : t('show')} title={layer.visible ? t('hide') : t('show')} onClick={() => commit((current) => current.map((item) => item.id === layer.id ? { ...item, visible: !item.visible } : item))}>
+                    {layer.visible ? <Eye size={15} /> : <EyeOff size={15} />}
+                  </button>
+                  <button type="button" aria-label={layer.locked ? t('unlock') : t('lock')} title={layer.locked ? t('unlock') : t('lock')} onClick={() => commit((current) => current.map((item) => item.id === layer.id ? { ...item, locked: !item.locked } : item))}>
+                    {layer.locked ? <Lock size={15} /> : <Unlock size={15} />}
+                  </button>
+                  <button type="button" className="delete-layer" aria-label={t('deleteLayer')} title={t('deleteLayer')} onClick={() => {
+                    commit((current) => current.filter((item) => item.id !== layer.id))
+                    if (selectedId === layer.id) setSelectedId(null)
+                  }}>
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              </div>
+            ))}
+            {!layers.length && <div className="empty-layers">{t('noLayersYet')}</div>}
+          </div>
+          <div className="quick-add">
+            <b>{t('quickAdd')}</b>
+            <button onClick={() => { setReplaceImageId(null); fileRef.current?.click() }}><ImagePlus size={18} /><span>{t('addPhoto')}</span></button>
+            <button onClick={addText}><TextCursorInput size={18} /><span>{t('addText')}</span></button>
+            <button onClick={addRect}><Square size={18} /><span>{t('rectangle')}</span></button>
+            <button onClick={addCircle}><CircleIcon size={18} /><span>{t('circle')}</span></button>
+            <button onClick={addLine}><Minus size={18} /><span>{t('line')}</span></button>
           </div>
           {selected ? (
             <div className="properties">
@@ -1023,48 +1214,7 @@ function App() {
               <span>{t('selectedLayerHelp')}</span>
             </div>
           )}
-          <div className="layer-panel" ref={layerPanelRef}>
-            <b>Layers</b>
-            {[...layers].reverse().map((layer) => (
-              <div
-                key={layer.id}
-                className={`layer-row ${selectedId === layer.id ? 'active' : ''}`}
-              >
-                <button className="layer-select" onClick={() => setSelectedId(layer.id)}>
-                  <span>{layer.name}</span>
-                  <small>
-                    {layer.visible
-                      ? t(layer.type === 'rect' ? 'rectangle' : layer.type)
-                      : t('layerHidden')}
-                  </small>
-                </button>
-                <button
-                  className="layer-visibility"
-                  type="button"
-                  title={layer.visible ? t('hide') : t('show')}
-                  aria-label={layer.visible ? t('hide') : t('show')}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    commit((current) => current.map((item) =>
-                      item.id === layer.id ? { ...item, visible: !item.visible } : item,
-                    ))
-                  }}
-                >
-                  {layer.visible ? '●' : '○'}
-                </button>
-              </div>
-            ))}
-          </div>
-          {fileError && <p className="editor-error">{fileError}</p>}
           {exportError && <p className="editor-error">{exportError}</p>}
-          <div className="quick-add">
-            <b>{t('quickAdd')}</b>
-            <button onClick={() => fileRef.current?.click()}><ImagePlus size={18} /><span>{t('image')}</span></button>
-            <button onClick={addText}><TextCursorInput size={18} /><span>{t('text')}</span></button>
-            <button onClick={addRect}><Square size={18} /><span>{t('rectangle')}</span></button>
-            <button onClick={addCircle}><CircleIcon size={18} /><span>{t('circle')}</span></button>
-            <button onClick={addLine}><Minus size={18} /><span>{t('line')}</span></button>
-          </div>
         </aside>
       </main>
     </div>
@@ -1104,8 +1254,14 @@ function ImportedImage({
       image={image}
       x={layer.x}
       y={layer.y}
-      width={layer.width}
-      height={layer.height}
+      width={layer.cropWidth || layer.width}
+      height={layer.cropHeight || layer.height}
+      crop={{
+        x: layer.cropX || 0,
+        y: layer.cropY || 0,
+        width: layer.cropWidth || layer.width || 0,
+        height: layer.cropHeight || layer.height || 0,
+      }}
       scaleX={layer.scaleX}
       scaleY={layer.scaleY}
       opacity={layer.opacity}
